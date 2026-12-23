@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.3.9
+// @version 1.3.10
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -17,7 +17,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.3.9
+* Version: 1.3.10
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -32,7 +32,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.3.9';
+const VERSION = '1.3.10';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -154,7 +154,13 @@ panel.innerHTML = `
 </div>
 <div id="pc-status">待機中（支払いは手動です。仮想待合室の回避はしません）</div>
 <div id="pc-log"></div>`;
-document.body.appendChild(panel);
+(document.body || document.documentElement).appendChild(panel);
+// 決済画面などでパネルが消されたら付け直す
+setInterval(() => {
+try {
+if (!panel.isConnected && document.body) document.body.appendChild(panel);
+} catch (_) {}
+}, 1000);
 
 const $ = id => panel.querySelector('#' + id);
 el = { kws: $('pc-kws'), kwAdd: $('pc-kw-add'), interval: $('pc-interval'), mode: $('pc-mode'),
@@ -293,6 +299,7 @@ armSchedule(savedArm);
 if (state.autoStart &&!state.armedTarget) start();
 void runIntent(); // 投入のために商品ページへ移動してきた場合の続き
 void runCheckoutSelect(); // 決済画面で支払い方法→クレジットカードを選択
+setInterval(() => { void runCheckoutSelect(); }, 5000);
 }
 
 function save() {
@@ -703,9 +710,13 @@ log('「ご注文内容を確認する」を押します（注文確定は手動
 clickEl(btn.e);
 return true;
 }
+let checkoutRunning = false;
 async function runCheckoutSelect() {
+if (checkoutRunning) return;
 const intent = store.get('checkoutIntent', null);
 if (!intent || Date.now() - intent.ts > 300000) return;
+checkoutRunning = true;
+try {
 log('決済自動進行を開始します');
 let lastNextClick = 0;
 for (let i = 0; i < 120; i++) {
@@ -742,6 +753,7 @@ return;
 }
 log('⚠ クレジットカードの選択肢が見つかりませんでした。手動で選択してください');
 store.set('checkoutIntent', null);
+} finally { checkoutRunning = false;}
 }
 // 商品ページへ移動してきた場合の投入実行
 async function runIntent() {
