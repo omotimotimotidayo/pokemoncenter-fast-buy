@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.1.1
+// @version 1.1.2
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.1.1
+* Version: 1.1.2
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -89,7 +89,7 @@ if (!document.body) { document.addEventListener('DOMContentLoaded', buildUI); re
 const style = document.createElement('style');
 style.textContent = `
 #pc-panel{position:fixed;right:10px;bottom:10px;z-index:999999;width:min(580px,calc(100vw - 16px));
-max-height:88vh;overflow:auto;background:#fff8e6;border:2px solid #f2c94c;border-radius:14px;
+max-height:88vh;overflow-y:auto;overflow-x:hidden;box-sizing:border-box;background:#fff8e6;border:2px solid #f2c94c;border-radius:14px;
 box-shadow:0 8px 28px rgba(0,0,0,.25);font-family:-apple-system,sans-serif;color:#333;padding:10px 12px;font-size:14px}
 #pc-panel.collapsed>*:not(#pc-head){display:none}
 #pc-head{display:flex;align-items:center;gap:8px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;position:sticky;top:0;z-index:2;background:#fff8e6;padding:6px 0 8px;margin:-6px 0 0}
@@ -102,11 +102,11 @@ box-shadow:0 8px 28px rgba(0,0,0,.25);font-family:-apple-system,sans-serif;color
 #pc-panel input[type=text],#pc-panel input[type=number],#pc-panel select{width:100%;box-sizing:border-box;
 padding:9px;border:1px solid #e3cf9a;border-radius:8px;font-size:14px;background:#fff}
 .pc-kw-row{display:flex;gap:6px;margin-top:6px}
-.pc-kw-row input{flex:1}.pc-kw-row select{width:84px;flex:none}
-.pc-kw-del{width:40px;flex:none;border:none;border-radius:8px;background:#fdeec9;font-size:15px}
+#pc-panel .pc-kw-row input{flex:1 1 auto;min-width:0;width:auto}#pc-panel .pc-kw-row select{width:84px;flex:0 0 84px}
+.pc-kw-del{width:40px;flex:0 0 40px;border:none;border-radius:8px;background:#fdeec9;font-size:15px}
 #pc-kw-add{width:100%;margin-top:6px;padding:9px;border:none;border-radius:8px;background:#fdeec9;font-weight:700;color:#7a5b00}
-#pc-panel.row{display:flex;gap:8px}#pc-panel.row>div{flex:1}
-#pc-panel.chk{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;font-weight:400;
+#pc-panel .row{display:flex;gap:8px}#pc-panel .row>div{flex:1;min-width:0}
+#pc-panel .chk{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;font-weight:400;
 width:calc(50% - 4px);vertical-align:top;color:#333}
 .pc-btn-row{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
 .pc-btn-row button{width:100%;padding:12px 6px;border:none;border-radius:10px;font-size:14px;font-weight:700}
