@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.3.4
+// @version 1.3.5
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.3.4
+* Version: 1.3.5
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.3.4';
+const VERSION = '1.3.5';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -621,12 +621,18 @@ log('注文手続きリンクが見つからないためカート画面へ移動
 location.assign(ORIGIN + '/cart/');
 }
 // 決済画面: 支払い方法を開いてクレジットカードを選択し、確認画面へ進む（注文確定はしない）
+function isVisible(e) {
+try { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 &&
+getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';}
+catch (_) { return true;}
+}
 function findClickableByText(re, maxLen) {
 const els = Array.from(document.querySelectorAll(
 'label, button, a, div, span, li, [role="button"], [role="radio"], input[type="radio"], input[type="submit"], input[type="button"]'));
 let best = null;
 for (const e of els) {
 if (e.closest && e.closest('#pc-panel')) continue;
+if (!isVisible(e)) continue;
 const t = ((e.textContent || '') + ' ' + (e.value || '')).replace(/\s+/g, ' ').trim();
 if (!re.test(t)) continue;
 if (/注文を確定|注文確定|購入する|注文する/.test(t)) continue;
@@ -639,6 +645,7 @@ function creditRadio() {
 // 「クレジットカード」を含む行のラジオを探す（「別のクレジットカード」は除外）
 const radios = Array.from(document.querySelectorAll('input[type="radio"]'));
 for (const r of radios) {
+if (!isVisible(r) && !(r.parentElement && isVisible(r.parentElement))) continue;
 let node = r;
 for (let depth = 0; depth < 6 && node; depth++) {
 const t = (node.textContent || '').replace(/\s+/g, ' ');
@@ -666,12 +673,14 @@ await new Promise(r => setTimeout(r, 500));
 // ①お届け先ステップなら「お支払い方法選択へ進む」を押す
 // （画面遷移がページ内切替の場合もあるため、押した後も監視を続ける）
 const next = findClickableByText(/お支払い方法選択へ進む|支払い方法選択へ進む/, 40);
-if (next && Date.now() - lastNextClick > 3000) {
+if (next) {
+if (Date.now() - lastNextClick > 3000) {
 log('「お支払い方法選択へ進む」を押します');
 try { next.e.scrollIntoView({ block: 'center'});} catch (_) {}
 next.e.click();
 lastNextClick = Date.now();
-continue;
+}
+continue; // ①画面では②の処理をしない（隠れた要素の誤判定防止）
 }
 // ②お支払いステップ: クレジットカードを選んで確認画面へ
 const radio = creditRadio();
