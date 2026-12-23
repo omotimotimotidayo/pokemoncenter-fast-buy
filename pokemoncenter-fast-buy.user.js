@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.3.1
+// @version 1.3.2
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.3.1
+* Version: 1.3.2
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -635,6 +635,14 @@ if (!best || t.length < best.t.length) best = { e, t };
 }
 return best;
 }
+function clickOrderConfirmButton() {
+const btn = findClickableByText(/ご注文内容を確認する|注文内容を確認する/, 40);
+if (!btn) return false;
+log('「ご注文内容を確認する」を押します（注文確定は手動です）');
+try { btn.e.scrollIntoView({ block: 'center'});} catch (_) {}
+btn.e.click();
+return true;
+}
 async function runCheckoutSelect() {
 const intent = store.get('checkoutIntent', null);
 if (!intent || Date.now() - intent.ts > 300000) return;
@@ -656,8 +664,9 @@ const e = hit.e;
 const radio = e.matches && e.matches('input[type="radio"]') ? e :
 (e.querySelector ? e.querySelector('input[type="radio"]') : null);
 if (radio && radio.checked) {
-log('💳 クレジットカード選択済みです。カード情報の入力と注文確定は手動でお願いします');
+log('💳 クレジットカード選択済みです');
 store.set('checkoutIntent', null);
+clickOrderConfirmButton();
 return;
 }
 log('💳 支払い方法: クレジットカードを選択します（「' + hit.t.slice(0, 40) + '」）');
@@ -667,8 +676,9 @@ await new Promise(r => setTimeout(r, 800));
 const again = findClickableByText(/クレジットカード/, 80);
 const r2 = again && again.e.querySelector ? again.e.querySelector('input[type="radio"]') : null;
 if (!r2 || r2.checked) {
-log('💳 クレジットカードを選択しました。カード情報の入力と注文確定は手動でお願いします');
+log('💳 クレジットカードを選択しました');
 store.set('checkoutIntent', null);
+clickOrderConfirmButton();
 return;
 }
 continue;
