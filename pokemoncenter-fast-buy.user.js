@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.4.2
+// @version 1.4.3
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.4.2
+* Version: 1.4.3
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.4.2';
+const VERSION = '1.4.3';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -888,6 +888,52 @@ if (el.dot) el.dot.classList.remove('on');
 if (el.start) { el.start.textContent = '▶ 今すぐ検知スタート'; el.start.classList.remove('stop');}
 }
 
+// 「ご注文内容を確認する」自動クリック監視（②お支払い画面のみ・クレジット選択済み確認後）
+(() => {
+let done = false;
+const tryClick = () => {
+if (done || !/\/order\//.test(location.pathname)) return;
+const intent = store.get('checkoutIntent', null);
+if (!intent || Date.now() - intent.ts > 300000) return;
+// クレジットカードのラジオが選択済みか確認（見つからなければ押さない）
+let creditChecked = false;
+for (const r of document.querySelectorAll('input[type="radio"]')) {
+let el = r;
+for (let d = 0; d < 6 && el; d++) {
+const t = (el.textContent || '').replace(/\s+/g, ' ');
+if (/クレジットカード/.test(t) && !/代金引換|コンビニ/.test(t)) {
+if (r.checked) creditChecked = true;
+break;
+}
+el = el.parentElement;
+}
+}
+if (!creditChecked) return;
+for (const btn of document.querySelectorAll(
+'button, a, input[type="submit"], input[type="button"], [role="button"]')) {
+if (btn.closest && btn.closest('#pc-panel')) continue;
+const text = ((btn.innerText || btn.value || '')).replace(/\s+/g, '').trim();
+if (!text.includes('ご注文内容を確認する')) continue;
+if (/注文を確定|注文確定|購入する/.test(text)) continue;
+const rect = btn.getBoundingClientRect();
+if (!(rect.width > 0 && rect.height > 0)) continue;
+if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+done = true;
+log('「ご注文内容を確認する」を自動クリックします（注文確定は手動です）');
+try { btn.scrollIntoView({ block: 'center'});} catch (_) {}
+btn.click();
+store.set('checkoutIntent', null);
+observer.disconnect();
+clearInterval(timer);
+break;
+}
+};
+const observer = new MutationObserver(tryClick);
+if (document.documentElement)
+observer.observe(document.documentElement, { childList: true, subtree: true});
+const timer = setInterval(tryClick, 300);
+setTimeout(() => { observer.disconnect(); clearInterval(timer);}, 300000);
+})();
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', buildUI);
 else buildUI();
 })();
