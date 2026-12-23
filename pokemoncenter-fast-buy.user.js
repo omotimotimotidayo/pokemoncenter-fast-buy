@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.3.5
+// @version 1.3.6
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.3.5
+* Version: 1.3.6
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.3.5';
+const VERSION = '1.3.6';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -621,6 +621,15 @@ log('注文手続きリンクが見つからないためカート画面へ移動
 location.assign(ORIGIN + '/cart/');
 }
 // 決済画面: 支払い方法を開いてクレジットカードを選択し、確認画面へ進む（注文確定はしない）
+function clickEl(e) {
+// 内側の文字要素ではなく、実際のボタン／リンクを押す
+const t = (e.closest && e.closest('button, a, input, [role="button"]')) || e;
+try { t.scrollIntoView({ block: 'center'});} catch (_) {}
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+try { t.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));} catch (_) {}
+}
+try { t.click();} catch (_) {}
+}
 function isVisible(e) {
 try { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 &&
 getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';}
@@ -660,8 +669,7 @@ function clickOrderConfirmButton() {
 const btn = findClickableByText(/ご注文内容を確認する|注文内容を確認する/, 40);
 if (!btn) { log('⚠ 「ご注文内容を確認する」が見つかりません'); return false;}
 log('「ご注文内容を確認する」を押します（注文確定は手動です）');
-try { btn.e.scrollIntoView({ block: 'center'});} catch (_) {}
-btn.e.click();
+clickEl(btn.e);
 return true;
 }
 async function runCheckoutSelect() {
@@ -676,8 +684,7 @@ const next = findClickableByText(/お支払い方法選択へ進む|支払い方
 if (next) {
 if (Date.now() - lastNextClick > 3000) {
 log('「お支払い方法選択へ進む」を押します');
-try { next.e.scrollIntoView({ block: 'center'});} catch (_) {}
-next.e.click();
+clickEl(next.e);
 lastNextClick = Date.now();
 }
 continue; // ①画面では②の処理をしない（隠れた要素の誤判定防止）
