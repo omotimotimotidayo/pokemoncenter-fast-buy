@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.4.0
+// @version 1.4.1
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.4.0
+* Version: 1.4.1
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -635,13 +635,30 @@ if (!best || t.length < best.t.length) best = { e, t };
 }
 return best;
 }
-function clickOrderConfirmButton() {
-const btn = findClickableByText(/ご注文内容を確認する|注文内容を確認する/, 40);
-if (!btn) return false;
-log('「ご注文内容を確認する」を押します（注文確定は手動です）');
-try { btn.e.scrollIntoView({ block: 'center'});} catch (_) {}
-btn.e.click();
+async function clickOrderConfirmButton() {
+for (let i = 0; i < 20; i++) {
+const els = Array.from(document.querySelectorAll(
+'button, a, input, div, span, [role="button"]'));
+let best = null;
+for (const e of els) {
+if (e.closest && e.closest('#pc-panel')) continue;
+const t = ((e.textContent || '') + ' ' + (e.value || '')).replace(/\s+/g, ' ').trim();
+if (t !== 'ご注文内容を確認する' && t !== '注文内容を確認する') continue;
+const r = e.getBoundingClientRect();
+const area = r.width * r.height;
+if (!best || area > best.area) best = { e, area };
+}
+if (best) {
+const target = (best.e.closest && best.e.closest('button, a, input, [role="button"]')) || best.e;
+log('「ご注文内容を確認する」を押します（' + target.tagName + '）（注文確定は手動です）');
+try { target.scrollIntoView({ block: 'center'});} catch (_) {}
+target.click();
 return true;
+}
+await new Promise(r => setTimeout(r, 500));
+}
+log('⚠ 「ご注文内容を確認する」が見つかりません');
+return false;
 }
 async function runCheckoutSelect() {
 const intent = store.get('checkoutIntent', null);
