@@ -1,14 +1,12 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.3.11
+// @version 1.4.0
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
 // @downloadURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.user.js
 // @match https://www.pokemoncenter-online.com/*
-// @match https://pokemoncenter-online.com/*
-// @match https://*.pokemoncenter-online.com/*
 // @grant GM_getValue
 // @grant GM_setValue
 // @run-at document-start
@@ -17,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.3.11
+* Version: 1.4.0
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -32,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.3.11';
+const VERSION = '1.4.0';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -154,13 +152,7 @@ panel.innerHTML = `
 </div>
 <div id="pc-status">待機中（支払いは手動です。仮想待合室の回避はしません）</div>
 <div id="pc-log"></div>`;
-(document.body || document.documentElement).appendChild(panel);
-// 決済画面などでパネルが消されたら付け直す
-setInterval(() => {
-try {
-if (!panel.isConnected && document.body) document.body.appendChild(panel);
-} catch (_) {}
-}, 1000);
+document.body.appendChild(panel);
 
 const $ = id => panel.querySelector('#' + id);
 el = { kws: $('pc-kws'), kwAdd: $('pc-kw-add'), interval: $('pc-interval'), mode: $('pc-mode'),
@@ -299,7 +291,6 @@ armSchedule(savedArm);
 if (state.autoStart &&!state.armedTarget) start();
 void runIntent(); // 投入のために商品ページへ移動してきた場合の続き
 void runCheckoutSelect(); // 決済画面で支払い方法→クレジットカードを選択
-setInterval(() => { void runCheckoutSelect(); }, 5000);
 }
 
 function save() {
@@ -504,16 +495,6 @@ const meta = doc.querySelector('meta[name="csrf-token"], meta[name="csrf_token"]
 if (meta) return meta.getAttribute('content') || '';
 const el = doc.querySelector('[data-csrf-token], [data-csrftoken]');
 if (el) return el.getAttribute('data-csrf-token') || el.getAttribute('data-csrftoken') || '';
-const any = Array.from(doc.querySelectorAll('input[name]'))
-.find(i => /csrf/i.test(i.name) && i.value);
-if (any) return any.value;
-try {
-const html = doc.documentElement ? doc.documentElement.innerHTML : '';
-const m = html.match(/csrf[_-]?token["'\s:=]+["']([A-Za-z0-9._~+\/-]{8,})["']/i) ||
-html.match(/name=["']csrf_token["'][^>]*value=["']([^"']+)["']/i) ||
-html.match(/value=["']([^"']+)["'][^>]*name=["']csrf_token["']/i);
-if (m) return m[1];
-} catch (_) {}
 return '';
 }
 // 1) 内部 Cart-AddProduct へPOST
@@ -639,43 +620,13 @@ log('注文手続きリンクが見つからないためカート画面へ移動
 } catch (e) { log('決済画面の取得失敗（' + e.message + '）。カート画面へ移動します');}
 location.assign(ORIGIN + '/cart/');
 }
-// 決済画面: 支払い方法を開いてクレジットカードを選択し、確認画面へ進む（注文確定はしない）
-function clickEl(e) {
-// 内側の文字要素ではなく、実際のボタン／リンクを押す
-const t = (e.closest && e.closest('button, a, input, [role="button"]')) || e;
-try { t.scrollIntoView({ block: 'center'});} catch (_) {}
-for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-try { t.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));} catch (_) {}
-}
-try { t.click();} catch (_) {}
-// フォーム送信ボタンならフォーム送信も試す
-try {
-const form = t.form || (t.closest && t.closest('form'));
-if (form) {
-if (form.requestSubmit) form.requestSubmit(t.tagName === 'BUTTON' || t.tagName === 'INPUT' ? t : undefined);
-else form.submit();
-}
-} catch (_) {}
-return t;
-}
-function describeEl(e) {
-const t = (e.closest && e.closest('button, a, input, [role="button"]')) || e;
-return t.tagName + (t.type ? '[' + t.type + ']' : '') +
-(t.className && typeof t.className === 'string' ? '.' + t.className.split(/\s+/).slice(0, 3).join('.') : '') +
-(t.getAttribute && t.getAttribute('href') ? ' href=' + t.getAttribute('href').slice(0, 60) : '');
-}
-function isVisible(e) {
-try { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 &&
-getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';}
-catch (_) { return true;}
-}
+// 決済画面: 支払い方法を開いてクレジットカードを選択する（注文確定はしない）
 function findClickableByText(re, maxLen) {
 const els = Array.from(document.querySelectorAll(
-'label, button, a, div, span, li, [role="button"], [role="radio"], input[type="radio"], input[type="submit"], input[type="button"]'));
+'label, button, a, [role="button"], [role="radio"], input[type="radio"], input[type="submit"], input[type="button"]'));
 let best = null;
 for (const e of els) {
 if (e.closest && e.closest('#pc-panel')) continue;
-if (!isVisible(e)) continue;
 const t = ((e.textContent || '') + ' ' + (e.value || '')).replace(/\s+/g, ' ').trim();
 if (!re.test(t)) continue;
 if (/注文を確定|注文確定|購入する|注文する/.test(t)) continue;
@@ -684,87 +635,67 @@ if (!best || t.length < best.t.length) best = { e, t };
 }
 return best;
 }
-function findBigButton(text) {
-const els = Array.from(document.querySelectorAll('button, a, input, div, span, [role="button"]'));
-let best = null;
-for (const e of els) {
-if (e.closest && e.closest('#pc-panel')) continue;
-const t = ((e.textContent || '') + ' ' + (e.value || '')).replace(/\s+/g, ' ').trim();
-if (t !== text) continue;
-const r = e.getBoundingClientRect();
-const area = r.width * r.height;
-if (!best || area > best.area) best = { e, t, area };
-}
-return best;
-}
-function creditRadio() {
-// 「クレジットカード」を含む行のラジオを探す（「別のクレジットカード」は除外）
-const radios = Array.from(document.querySelectorAll('input[type="radio"]'));
-for (const r of radios) {
-if (!isVisible(r) && !(r.parentElement && isVisible(r.parentElement))) continue;
-let node = r;
-for (let depth = 0; depth < 6 && node; depth++) {
-const t = (node.textContent || '').replace(/\s+/g, ' ');
-if (t.includes('クレジットカード') && !t.includes('別のクレジットカード') &&
-!t.includes('代金引換') && !t.includes('コンビニ')) return r;
-node = node.parentElement;
-}
-}
-return null;
-}
 function clickOrderConfirmButton() {
-const btn = findBigButton('ご注文内容を確認する') ||
-findClickableByText(/ご注文内容を確認する|注文内容を確認する/, 40);
-if (!btn) { log('⚠ 「ご注文内容を確認する」が見つかりません'); return false;}
-log('「ご注文内容を確認する」を押します（注文確定は手動です）（' + describeEl(btn.e) + '）');
-clickEl(btn.e);
+const btn = findClickableByText(/ご注文内容を確認する|注文内容を確認する/, 40);
+if (!btn) return false;
+log('「ご注文内容を確認する」を押します（注文確定は手動です）');
+try { btn.e.scrollIntoView({ block: 'center'});} catch (_) {}
+btn.e.click();
 return true;
 }
-let checkoutRunning = false;
 async function runCheckoutSelect() {
-if (checkoutRunning) return;
-if (!/\/order\//.test(location.pathname)) return; // 決済画面でのみ
 const intent = store.get('checkoutIntent', null);
 if (!intent || Date.now() - intent.ts > 300000) return;
-checkoutRunning = true;
-try {
-log('決済自動進行を開始します');
-let lastNextClick = 0;
-for (let i = 0; i < 120; i++) {
+let openedPayment = false;
+for (let i = 0; i < 60; i++) {
 await new Promise(r => setTimeout(r, 500));
-// ①お届け先ステップなら「お支払い方法選択へ進む」を押す
-// （画面遷移がページ内切替の場合もあるため、押した後も監視を続ける）
-const next = findBigButton('お支払い方法選択へ進む') ||
-findClickableByText(/お支払い方法選択へ進む|支払い方法選択へ進む/, 40);
+// お届け先ステップなら「お支払い方法選択へ進む」を押す
+const next = findClickableByText(/お支払い方法選択へ進む|支払い方法選択へ進む/, 40);
 if (next) {
-if (Date.now() - lastNextClick > 3000) {
-log('「お支払い方法選択へ進む」を押します（' + describeEl(next.e) + '）');
-clickEl(next.e);
-lastNextClick = Date.now();
+log('「お支払い方法選択へ進む」を押します');
+try { next.e.scrollIntoView({ block: 'center'});} catch (_) {}
+next.e.click();
+return; // 次の画面で再度この処理が走る
 }
-continue; // ①画面では②の処理をしない（隠れた要素の誤判定防止）
-}
-// ②お支払いステップ: クレジットカードを選んで確認画面へ
-const radio = creditRadio();
-const confirmBtn = findBigButton('ご注文内容を確認する') ||
-findClickableByText(/ご注文内容を確認する|注文内容を確認する/, 40);
-if (radio || confirmBtn) {
-if (radio && !radio.checked) {
-log('💳 支払い方法: クレジットカードを選択します');
-try { radio.scrollIntoView({ block: 'center'});} catch (_) {}
-radio.click();
-await new Promise(r => setTimeout(r, 800));
-} else {
+// クレジットカード選択肢を探す
+const hit = findClickableByText(/クレジットカード/, 80);
+if (hit) {
+const e = hit.e;
+const radio = e.matches && e.matches('input[type="radio"]') ? e :
+(e.querySelector ? e.querySelector('input[type="radio"]') : null);
+if (radio && radio.checked) {
 log('💳 クレジットカード選択済みです');
-}
 store.set('checkoutIntent', null);
 clickOrderConfirmButton();
 return;
 }
+log('💳 支払い方法: クレジットカードを選択します（「' + hit.t.slice(0, 40) + '」）');
+try { e.scrollIntoView({ block: 'center'});} catch (_) {}
+if (radio) radio.click(); else e.click();
+await new Promise(r => setTimeout(r, 800));
+const again = findClickableByText(/クレジットカード/, 80);
+const r2 = again && again.e.querySelector ? again.e.querySelector('input[type="radio"]') : null;
+if (!r2 || r2.checked) {
+log('💳 クレジットカードを選択しました');
+store.set('checkoutIntent', null);
+clickOrderConfirmButton();
+return;
+}
+continue;
+}
+// まだ出ていなければ「支払い方法」を開く
+if (!openedPayment) {
+const pay = findClickableByText(/支払い方法|お支払い方法|決済方法/, 40);
+if (pay) {
+log('支払い方法を開きます（「' + pay.t.slice(0, 40) + '」）');
+try { pay.e.scrollIntoView({ block: 'center'});} catch (_) {}
+pay.e.click();
+openedPayment = true;
+}
+}
 }
 log('⚠ クレジットカードの選択肢が見つかりませんでした。手動で選択してください');
 store.set('checkoutIntent', null);
-} finally { checkoutRunning = false;}
 }
 // 商品ページへ移動してきた場合の投入実行
 async function runIntent() {
