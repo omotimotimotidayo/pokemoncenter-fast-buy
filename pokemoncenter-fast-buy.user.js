@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.4.1
+// @version 1.4.2
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.4.1
+* Version: 1.4.2
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -673,6 +673,27 @@ log('「お支払い方法選択へ進む」を押します');
 try { next.e.scrollIntoView({ block: 'center'});} catch (_) {}
 next.e.click();
 return; // 次の画面で再度この処理が走る
+}
+// ②お支払い画面（確認ボタンあり）なら、クレジット選択を確認して確認ボタンへ
+const confirmBtn = findClickableByText(/ご注文内容を確認する|注文内容を確認する/, 40);
+if (confirmBtn) {
+const radios = Array.from(document.querySelectorAll('input[type="radio"]'));
+for (const r of radios) {
+let el = r;
+for (let d = 0; d < 6 && el; d++) {
+const t = (el.textContent || '').replace(/\s+/g, ' ');
+if (/クレジットカード/.test(t) && !/代金引換|コンビニ/.test(t)) {
+if (!r.checked) { log('💳 クレジットカードを選択します'); r.click();
+await new Promise(res => setTimeout(res, 800)); }
+break;
+}
+el = el.parentElement;
+}
+}
+log('②お支払い画面です。確認ボタンへ進みます');
+store.set('checkoutIntent', null);
+await clickOrderConfirmButton();
+return;
 }
 // クレジットカード選択肢を探す
 const hit = findClickableByText(/クレジットカード/, 80);
