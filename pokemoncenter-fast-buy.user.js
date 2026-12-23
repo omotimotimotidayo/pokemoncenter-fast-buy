@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.3.0
+// @version 1.3.1
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.3.0
+* Version: 1.3.1
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -543,9 +543,18 @@ const ok = await cartContains(p.code, p.title);
 log('カート確認: ' + (ok? '入っています': '見つかりません'));
 return ok;
 }
+function collapsePanel() {
+const panel = document.getElementById('pc-panel');
+if (!panel) return;
+panel.classList.add('collapsed');
+const tog = document.getElementById('pc-toggle');
+if (tog) tog.textContent = '＋';
+store.set('collapsed', true);
+}
 async function buy(p, item) {
 if (state.buying) return;
 state.buying = true; state.seen.add(p.code);
+collapsePanel();
 try {
 log('🎯 検知: ' + (p.title || p.code) + ' ×' + item.qty + '個' +
 (p.price? '（' + p.price + '円）': ''));
@@ -614,7 +623,7 @@ location.assign(ORIGIN + '/cart/');
 // 決済画面: 支払い方法を開いてクレジットカードを選択する（注文確定はしない）
 function findClickableByText(re, maxLen) {
 const els = Array.from(document.querySelectorAll(
-'label, button, a, [role="button"], [role="radio"], input[type="radio"]'));
+'label, button, a, [role="button"], [role="radio"], input[type="radio"], input[type="submit"], input[type="button"]'));
 let best = null;
 for (const e of els) {
 if (e.closest && e.closest('#pc-panel')) continue;
@@ -632,6 +641,14 @@ if (!intent || Date.now() - intent.ts > 300000) return;
 let openedPayment = false;
 for (let i = 0; i < 60; i++) {
 await new Promise(r => setTimeout(r, 500));
+// お届け先ステップなら「お支払い方法選択へ進む」を押す
+const next = findClickableByText(/お支払い方法選択へ進む|支払い方法選択へ進む/, 40);
+if (next) {
+log('「お支払い方法選択へ進む」を押します');
+try { next.e.scrollIntoView({ block: 'center'});} catch (_) {}
+next.e.click();
+return; // 次の画面で再度この処理が走る
+}
 // クレジットカード選択肢を探す
 const hit = findClickableByText(/クレジットカード/, 80);
 if (hit) {
