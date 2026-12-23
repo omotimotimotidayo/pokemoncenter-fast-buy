@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.2.0
+// @version 1.2.1
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.2.0
+* Version: 1.2.1
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -580,19 +580,33 @@ const remaining = state.matchMode === 'any'
 ? kwItems().filter(x =>!state.boughtKws.has(x.kw)): [];
 if (remaining.length && state.running) {
 log('🧺 残り' + remaining.length + '欄（' + remaining.map(x => x.kw).join('、') +
-'）を最大10秒待ちます');
+'）を最大5秒待ちます');
 if (!state.batchTimer) state.batchTimer = setTimeout(() => {
 state.batchTimer = null;
 if (state.boughtKws.size &&!state.buying) goCart('残りの欄が見つからなかったため');
-}, 10000);
+}, 5000);
 return;
 }
 goCart(kwItems().length > 1? '全欄そろいました': '');
 }
-function goCart(reason) {
+async function goCart(reason) {
 if (state.batchTimer) { clearTimeout(state.batchTimer); state.batchTimer = null;}
-stop();
-log('カート画面へ移動します' + (reason? '（' + reason + '）': '') + '。支払いは手動でお願いします');
+try { stop();} catch (_) {}
+log('決済画面へ移動します' + (reason? '（' + reason + '）': '') + '。支払いは手動でお願いします');
+// カートページから注文手続き（決済）へのリンクを探して直接進む
+try {
+const doc = await fetchDoc(ORIGIN + '/cart/?_pc=' + Date.now());
+const links = Array.from(doc.querySelectorAll('a[href]'));
+const hit = links.find(a => /checkout/i.test(a.getAttribute('href') || '')) ||
+links.find(a => /注文手続き|レジに進む|購入手続き|ご注文手続き/.test(a.textContent || ''));
+if (hit) {
+const url = new URL(hit.getAttribute('href'), ORIGIN).href;
+log('注文手続きへ: ' + new URL(url).pathname);
+location.assign(url);
+return;
+}
+log('注文手続きリンクが見つからないためカート画面へ移動します');
+} catch (e) { log('決済画面の取得失敗（' + e.message + '）。カート画面へ移動します');}
 location.assign(ORIGIN + '/cart/');
 }
 // 商品ページへ移動してきた場合の投入実行
