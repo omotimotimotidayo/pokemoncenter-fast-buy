@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.1.0
+// @version 1.1.1
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.1.0
+* Version: 1.1.1
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -92,7 +92,7 @@ style.textContent = `
 max-height:88vh;overflow:auto;background:#fff8e6;border:2px solid #f2c94c;border-radius:14px;
 box-shadow:0 8px 28px rgba(0,0,0,.25);font-family:-apple-system,sans-serif;color:#333;padding:10px 12px;font-size:14px}
 #pc-panel.collapsed>*:not(#pc-head){display:none}
-#pc-head{display:flex;align-items:center;gap:8px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+#pc-head{display:flex;align-items:center;gap:8px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;position:sticky;top:0;z-index:2;background:#fff8e6;padding:6px 0 8px;margin:-6px 0 0}
 #pc-dot{width:10px;height:10px;border-radius:50%;background:#bbb;flex:none}
 #pc-dot.on{background:#2ecc71}
 #pc-head b{font-size:15px}

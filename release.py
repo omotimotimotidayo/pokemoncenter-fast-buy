@@ -50,7 +50,7 @@ def main() -> int:
     version = m.group(1)
     if args.bump:
         new_version = bump(version, args.bump)
-        s = s.replace(f"@version      {version}", f"@version      {new_version}")
+        s = re.sub(r"// @version\s+" + re.escape(version), "// @version " + new_version, s, count=1)
         s = s.replace(f"Version: {version}", f"Version: {new_version}")
         s = s.replace(f"const VERSION = '{version}'", f"const VERSION = '{new_version}'")
         version = new_version
