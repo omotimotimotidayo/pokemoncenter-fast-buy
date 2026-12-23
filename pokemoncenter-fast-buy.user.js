@@ -1,0 +1,717 @@
+// ==UserScript==
+// @name ポケモンセンターオンライン 最速検知＆自動カート投入
+// @namespace https://www.pokemoncenter-online.com/
+// @version 1.1.0
+// @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
+// @author Muse
+// @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
+// @downloadURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.user.js
+// @match https://www.pokemoncenter-online.com/*
+// @grant GM_getValue
+// @grant GM_setValue
+// @run-at document-start
+// @noframes
+// ==/UserScript==
+
+/* ============================================================
+* ポケモンセンターオンライン 最速検知＆自動カート投入
+* Version: 1.1.0
+* Author: Muse (signed build)
+*
+* 仕組み（Salesforce Commerce Cloud製サイト向け）:
+* - 検知: 商品ページ /<商品コード>.html と検索 /search/?q= を
+* バックグラウンド取得し、「品切れ」バッジと数量セレクトの
+* 有効/無効で在庫を判定する（表示文言ベース）。
+* - 投入: まず商品ページのフォームをそのまま送信して試み、
+* 駄目なら商品ページへ移動して数量設定→「カートに入れる」を押す。
+* - 投入後はカート画面 /cart/ へ移動。支払いは手動。
+* - 仮想待合室・アクセス制限の回避はしない。制限を検知したら止まる。
+* ============================================================ */
+
+(function () {
+'use strict';
+const VERSION = '1.1.0';
+const ORIGIN = location.origin;
+const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
+const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
+
+const store = {
+get(k, d) { try { const v = GM_getValue(k); return v === undefined? d: v;}
+catch (_) { try { const v = localStorage.getItem('pc_' + k); return v === null? d: JSON.parse(v);} catch (_) { return d;}}},
+set(k, v) { try { GM_setValue(k, v);} catch (_) {}
+try { localStorage.setItem('pc_' + k, JSON.stringify(v));} catch (_) {}}
+};
+
+const state = {
+running: false, buying: false, timer: null, checks: 0, backoffMs: 0,
+seen: new Set(), boughtKws: new Set(), batchTimer: null,
+kwItems: (() => {
+const saved = store.get('kwItems', null);
+if (Array.isArray(saved) && saved.length)
+return saved.slice(0, 10).map(x => ({ kw: String((x && x.kw) || ''), qty: clampQty(x && x.qty)}));
+return [{ kw: '', qty: 1}, { kw: '', qty: 1}];
+})(),
+interval: Math.max(500, parseInt(store.get('interval', 1000), 10) || 1000),
+matchMode: store.get('matchMode', 'any'),
+excludeKw: store.get('excludeKw', ''),
+maxPrice: parseInt(store.get('maxPrice', 0), 10) || 0,
+clearCartFirst: store.get('clearCartFirst', false),
+autoStart: store.get('autoStart', false),
+scheduleTime: store.get('scheduleTime', '10:00'),
+armedTarget: 0, buyNotBefore: 0, armTimer: null, scheduleStopTimer: null,
+candidates: new Map(), // code -> title
+};
+const kwItems = () => (state.kwItems || [])
+.map(x => ({ kw: String(x.kw || '').trim(), qty: clampQty(x.qty)})).filter(x => x.kw);
+const keywords = () => kwItems().map(x => x.kw);
+// 欄が商品コード（13桁数字）か商品URLなら直接指定として扱う
+const codeOf = (kw) => {
+const m = String(kw).match(/(\d{13})/);
+return m? m[1]: null;
+};
+
+const norm = (t) => String(t || '').normalize('NFKC').toLowerCase()
+.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60))
+.replace(/[\s　・,、。．.\-ー―_/\\|()（）\[\]「」『』:：;；!！?？~〜+＋&＆'’"”]/g, '');
+function titleMatches(title, kw) {
+const hay = norm(title);
+const exToks = String(state.excludeKw || '').split(/\s+/).filter(Boolean).map(norm).filter(Boolean);
+if (exToks.some(t => hay.includes(t))) return false;
+const toks = kw.split(/\s+/).filter(Boolean).map(norm).filter(Boolean);
+return toks.length && (toks.every(t => hay.includes(t)) || hay.includes(toks.join('')));
+}
+
+// ---------- UI ----------
+let el = {};
+function buildUI() {
+if (document.getElementById('pc-panel')) return;
+if (!document.body) { document.addEventListener('DOMContentLoaded', buildUI); return;}
+const style = document.createElement('style');
+style.textContent = `
+#pc-panel{position:fixed;right:10px;bottom:10px;z-index:999999;width:min(580px,calc(100vw - 16px));
+max-height:88vh;overflow:auto;background:#fff8e6;border:2px solid #f2c94c;border-radius:14px;
+box-shadow:0 8px 28px rgba(0,0,0,.25);font-family:-apple-system,sans-serif;color:#333;padding:10px 12px;font-size:14px}
+#pc-panel.collapsed>*:not(#pc-head){display:none}
+#pc-head{display:flex;align-items:center;gap:8px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+#pc-dot{width:10px;height:10px;border-radius:50%;background:#bbb;flex:none}
+#pc-dot.on{background:#2ecc71}
+#pc-head b{font-size:15px}
+#pc-ver{background:#e3350d;color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:700}
+#pc-toggle{margin-left:auto;width:36px;height:32px;border:none;border-radius:8px;background:#fdeec9;font-size:16px}
+#pc-panel label{display:block;margin-top:8px;font-size:12px;font-weight:700;color:#7a5b00}
+#pc-panel input[type=text],#pc-panel input[type=number],#pc-panel select{width:100%;box-sizing:border-box;
+padding:9px;border:1px solid #e3cf9a;border-radius:8px;font-size:14px;background:#fff}
+.pc-kw-row{display:flex;gap:6px;margin-top:6px}
+.pc-kw-row input{flex:1}.pc-kw-row select{width:84px;flex:none}
+.pc-kw-del{width:40px;flex:none;border:none;border-radius:8px;background:#fdeec9;font-size:15px}
+#pc-kw-add{width:100%;margin-top:6px;padding:9px;border:none;border-radius:8px;background:#fdeec9;font-weight:700;color:#7a5b00}
+#pc-panel.row{display:flex;gap:8px}#pc-panel.row>div{flex:1}
+#pc-panel.chk{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;font-weight:400;
+width:calc(50% - 4px);vertical-align:top;color:#333}
+.pc-btn-row{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.pc-btn-row button{width:100%;padding:12px 6px;border:none;border-radius:10px;font-size:14px;font-weight:700}
+#pc-start{background:#e3350d;color:#fff}#pc-start.stop{background:#555}
+#pc-schedule-btn{background:#2a75bb;color:#fff}#pc-schedule-btn.armed{background:#d50000}
+#pc-request{background:#ff9f43;color:#fff}
+#pc-once{background:#fdeec9;color:#7a5b00}
+.pc-sched-row{display:flex;align-items:center;gap:8px;margin-top:8px}
+.pc-sched-row label{margin:0;white-space:nowrap}
+.pc-sched-row input{flex:1;width:auto}
+#pc-status{margin-top:8px;font-size:12px;color:#7a5b00;min-height:16px}
+#pc-log{margin-top:6px;height:84px;overflow:auto;background:#fffdf4;border:1px solid #e3cf9a;border-radius:8px;
+padding:6px;font-size:11px;white-space:pre-wrap;word-break:break-all}`;
+document.head.appendChild(style);
+
+const panel = document.createElement('div');
+panel.id = 'pc-panel';
+panel.innerHTML = `
+<div id="pc-head"><span id="pc-dot"></span><b>ポケセン 検知</b><span id="pc-ver">v${VERSION}</span>
+<button id="pc-toggle" type="button">－</button></div>
+<label>キーワード／商品コード（13桁）／商品URL</label>
+<div id="pc-kws"></div>
+<button id="pc-kw-add" type="button">＋ キーワード検索欄を追加</button>
+<div class="row">
+<div><label>除外キーワード（任意）</label><input type="text" id="pc-exclude" placeholder="例: セット 再販"></div>
+<div><label>価格上限 円（0=無制限）</label><input type="number" id="pc-maxprice" min="0" step="100" inputmode="numeric"></div>
+</div>
+<div class="row">
+<div><label>検知間隔 ms（最小500）</label><input type="number" id="pc-interval" min="500" step="100"></div>
+<div><label>キーワード一致方式</label>
+<select id="pc-mode"><option value="any">いずれかを含む</option><option value="all">すべてを含む</option></select></div>
+</div>
+<label class="chk"><input type="checkbox" id="pc-auto"> ページを開いたら自動で監視開始</label>
+<div class="pc-sched-row"><label>予約時刻（時間指定）</label>
+<input type="text" id="pc-schedule" inputmode="numeric" placeholder="10:00"></div>
+<div class="pc-btn-row">
+<button id="pc-start" type="button">▶ 今すぐ検知スタート</button>
+<button id="pc-schedule-btn" type="button">⏰ 予約検知（指定時刻に自動開始）</button>
+</div>
+<div class="pc-btn-row">
+<button id="pc-request" type="button">🚀 リクエスト購入</button>
+<button id="pc-once" type="button">今すぐ1回だけチェック</button>
+</div>
+<div id="pc-status">待機中（支払いは手動です。仮想待合室の回避はしません）</div>
+<div id="pc-log"></div>`;
+document.body.appendChild(panel);
+
+const $ = id => panel.querySelector('#' + id);
+el = { kws: $('pc-kws'), kwAdd: $('pc-kw-add'), interval: $('pc-interval'), mode: $('pc-mode'),
+exclude: $('pc-exclude'), maxPrice: $('pc-maxprice'), auto: $('pc-auto'),
+schedule: $('pc-schedule'), scheduleBtn: $('pc-schedule-btn'),
+start: $('pc-start'), request: $('pc-request'), once: $('pc-once'),
+status: $('pc-status'), log: $('pc-log'), dot: $('pc-dot')};
+
+const addKwRow = (value, qty) => {
+const rows = el.kws.querySelectorAll('.pc-kw-row');
+if (rows.length >= 10) { log('キーワード検索欄は最大10欄までです'); return null;}
+const row = document.createElement('div'); row.className = 'pc-kw-row';
+const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'pc-kw-input';
+inp.placeholder = 'キーワード' + (rows.length + 1) + '（例: ぬいぐるみ ピカチュウ）';
+inp.value = value || '';
+inp.addEventListener('input', save);
+const sel = document.createElement('select'); sel.className = 'pc-kw-qty';
+for (let i = 1; i <= 10; i++) {
+const o = document.createElement('option'); o.value = i; o.textContent = i + '個';
+if (i === clampQty(qty)) o.selected = true;
+sel.appendChild(o);
+}
+sel.addEventListener('change', save);
+const del = document.createElement('button'); del.type = 'button';
+del.className = 'pc-kw-del'; del.textContent = '×';
+del.addEventListener('click', () => {
+if (el.kws.querySelectorAll('.pc-kw-row').length <= 2) inp.value = '';
+else row.remove();
+save();
+});
+row.appendChild(inp); row.appendChild(sel); row.appendChild(del);
+el.kws.appendChild(row);
+return inp;
+};
+const init = state.kwItems.slice();
+while (init.length < 2) init.push({ kw: '', qty: 1});
+init.slice(0, 10).forEach(it => addKwRow(it.kw, it.qty));
+el.kwAdd.addEventListener('click', () => { const i = addKwRow('', 1); if (i) i.focus();});
+
+el.interval.value = String(state.interval); el.mode.value = state.matchMode;
+el.exclude.value = state.excludeKw || ''; el.maxPrice.value = String(state.maxPrice || 0);
+el.auto.checked =!!state.autoStart; el.schedule.value = state.scheduleTime || '10:00';
+[el.interval, el.mode, el.exclude, el.maxPrice, el.auto, el.schedule]
+.forEach(x => { x.addEventListener('change', save); x.addEventListener('input', save);});
+
+el.start.addEventListener('click', () => {
+if (state.running) { stop(); log('監視を停止しました');}
+else { disarmSchedule(); start();}
+});
+el.scheduleBtn.addEventListener('click', () => {
+if (state.armedTarget) { stop(); log('⏰ 予約検知を解除しました');}
+else armSchedule();
+});
+el.request.addEventListener('click', () => {
+save(); disarmSchedule();
+if (!keywords().length) { log('⚠ キーワードを1つ以上入力してください'); return;}
+log('🚀 リクエスト購入: ' + kwItems().map(x => x.kw + '×' + x.qty + '個').join(' / ') +
+'。検知次第カート投入→カート画面へ。支払いは手動です');
+if (!state.running) start(); else void pollOnce('リクエスト');
+});
+el.once.addEventListener('click', async () => {
+save();
+if (!keywords().length) { log('⚠ キーワードを1つ以上入力してください'); return;}
+log('手動チェック…');
+const was = state.running;
+if (!was) state.running = true;
+await pollOnce('手動');
+if (!was &&!state.buying) state.running = false;
+});
+
+// 開閉＋ドラッグ移動
+(() => {
+const head = panel.querySelector('#pc-head'), tog = panel.querySelector('#pc-toggle');
+const clampPos = () => {
+if (!panel.style.left) return;
+const w = panel.offsetWidth, h = Math.min(panel.offsetHeight, window.innerHeight);
+panel.style.left = Math.min(Math.max(0, parseFloat(panel.style.left) || 0),
+Math.max(0, window.innerWidth - w)) + 'px';
+panel.style.top = Math.min(Math.max(0, parseFloat(panel.style.top) || 0),
+Math.max(0, window.innerHeight - h)) + 'px';
+};
+const applyPos = (x, y) => {
+panel.style.right = 'auto'; panel.style.bottom = 'auto';
+panel.style.left = x + 'px'; panel.style.top = y + 'px'; clampPos();
+};
+const setC = (c) => {
+panel.classList.toggle('collapsed', c);
+tog.textContent = c? '＋': '－';
+store.set('collapsed', c); clampPos();
+};
+tog.addEventListener('click', (e) => { e.stopPropagation(); setC(!panel.classList.contains('collapsed'));});
+setC(!!store.get('collapsed', false));
+const saved = store.get('panelPos', null);
+if (saved && isFinite(saved.x) && isFinite(saved.y)) applyPos(saved.x, saved.y);
+window.addEventListener('resize', clampPos);
+let drag = null, suppressUntil = 0;
+head.addEventListener('pointerdown', (e) => {
+if (e.target === tog) return;
+const r = panel.getBoundingClientRect();
+drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, moved: false};
+try { head.setPointerCapture(e.pointerId);} catch (_) {}
+});
+head.addEventListener('pointermove', (e) => {
+if (!drag || e.pointerId!== drag.id) return;
+const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+drag.moved = true; applyPos(drag.left + dx, drag.top + dy); e.preventDefault();
+});
+const end = (e) => {
+if (!drag || e.pointerId!== drag.id) return;
+if (drag.moved) {
+suppressUntil = Date.now() + 350;
+store.set('panelPos', { x: parseFloat(panel.style.left) || 0, y: parseFloat(panel.style.top) || 0});
+}
+drag = null;
+};
+head.addEventListener('pointerup', end);
+head.addEventListener('pointercancel', end);
+head.addEventListener('click', (e) => {
+if (e.target === tog || Date.now() < suppressUntil) return;
+setC(!panel.classList.contains('collapsed'));
+});
+head.addEventListener('dblclick', (e) => {
+if (e.target === tog) return;
+panel.style.left = ''; panel.style.top = ''; panel.style.right = ''; panel.style.bottom = '';
+store.set('panelPos', null); log('パネル位置を右下に戻しました');
+});
+})();
+
+log('準備完了 v' + VERSION + ' by Muse。検知は内部API（Product-Variation）判定です。');
+const savedArm = +store.get('armedTarget', 0);
+if (savedArm > Date.now() && keywords().length) {
+log('⏰ 保存されていた予約検知を復元します');
+armSchedule(savedArm);
+} else if (savedArm) store.set('armedTarget', 0);
+if (state.autoStart &&!state.armedTarget) start();
+void runIntent(); // 投入のために商品ページへ移動してきた場合の続き
+}
+
+function save() {
+if (!el.kws) return;
+state.kwItems = Array.from(el.kws.querySelectorAll('.pc-kw-row')).map(r => ({
+kw: r.querySelector('.pc-kw-input').value.trim(),
+qty: clampQty(r.querySelector('.pc-kw-qty').value),
+}));
+state.interval = Math.max(500, parseInt(el.interval.value, 10) || 1000);
+state.matchMode = el.mode.value;
+state.excludeKw = el.exclude.value.trim();
+state.maxPrice = Math.max(0, parseInt(el.maxPrice.value, 10) || 0);
+state.autoStart = el.auto.checked;
+state.scheduleTime = el.schedule.value.trim();
+Object.entries({ kwItems: state.kwItems, interval: state.interval, matchMode: state.matchMode,
+excludeKw: state.excludeKw, maxPrice: state.maxPrice, autoStart: state.autoStart,
+scheduleTime: state.scheduleTime}).forEach(([k, v]) => store.set(k, v));
+}
+function log(msg) {
+if (!el.log) { console.log('[PC]', msg); return;}
+const t = new Date();
+el.log.textContent += '[' + t.toTimeString().slice(0, 8) + '] ' + msg + '\n';
+el.log.scrollTop = el.log.scrollHeight;
+el.status.textContent = msg;
+}
+function beep() { try {
+const ctx = new (window.AudioContext || window.webkitAudioContext)();
+[880, 1320].forEach((f, i) => { const o = ctx.createOscillator(), g = ctx.createGain();
+o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+o.start(ctx.currentTime + i * 0.12); o.stop(ctx.currentTime + i * 0.12 + 0.15);});
+} catch (_) {}}
+
+// ---------- ページ取得と解析 ----------
+async function fetchDoc(url) {
+const r = await fetch(url, { cache: 'no-store', credentials: 'same-origin',
+headers: { Accept: 'text/html'}});
+if (r.status === 429 || r.status === 403 || r.status === 503) {
+state.backoffMs = Math.min(30000, (state.backoffMs || 2000) * 2);
+log('⚠ アクセス制限の可能性（HTTP ' + r.status + '）。' + state.backoffMs + 'ms待機します');
+throw new Error('rate ' + r.status);
+}
+state.backoffMs = 0;
+if (!r.ok) throw new Error('HTTP ' + r.status);
+const html = await r.text();
+if (/access has been restricted|仮想待合室|waiting room/i.test(html)) {
+log('⚠ アクセス制限／待合室ページが返りました。監視を止めます（回避はしません）');
+stop();
+throw new Error('restricted');
+}
+return new DOMParser().parseFromString(html, 'text/html');
+}
+const productUrl = (code) => ORIGIN + '/' + code + '.html';
+function qtySelectOf(doc) {
+const sels = Array.from(doc.querySelectorAll('select'));
+return sels.find(s => {
+const vals = Array.from(s.options).map(o => o.value);
+return vals.includes('1') && vals.includes('10');
+}) || null;
+}
+function addButtonOf(doc) {
+return Array.from(doc.querySelectorAll('a,button,input[type=submit],input[type=button]'))
+.find(e => ((e.textContent || e.value || '').includes('カートに入れる'))) || null;
+}
+function parseProduct(doc, code) {
+const title = (doc.querySelector('h1') || {}).textContent?.trim().replace(/\s+/g, ' ') || '';
+const bodyText = doc.body? doc.body.textContent: '';
+const priceM = bodyText.match(/([\d,]+)\s*円\s*税込/);
+const price = priceM? parseInt(priceM[1].replace(/,/g, ''), 10): null;
+const sel = qtySelectOf(doc);
+const btn = addButtonOf(doc);
+// 品切れバッジ（要素テキストがちょうど「品切れ」）の有無
+const soldOutBadge = Array.from(doc.querySelectorAll('span,div,p,li'))
+.some(e => e.children.length === 0 && e.textContent.trim() === '品切れ');
+const inStock =!!btn &&!soldOutBadge &&!(sel && sel.disabled);
+return { code, title, price, inStock, soldOutBadge, hasBtn:!!btn, qtyDisabled:!!(sel && sel.disabled)};
+}
+async function checkProduct(code) {
+// 内部検知: Product-Variation JSON（available / price / productName）
+try {
+const r = await fetch(DW + 'Product-Variation?pid=' + encodeURIComponent(code) +
+'&quantity=1&_pc=' + Date.now(),
+{ cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+if (r.status === 429 || r.status === 403 || r.status === 503) {
+state.backoffMs = Math.min(30000, (state.backoffMs || 2000) * 2);
+log('⚠ アクセス制限の可能性（HTTP ' + r.status + '）。' + state.backoffMs + 'ms待機します');
+throw new Error('rate ' + r.status);
+}
+if (r.ok) {
+const j = await r.json();
+const pr = j && j.product;
+if (pr && pr.id) {
+state.backoffMs = 0;
+return { code, title: pr.productName || '',
+price: pr.price && pr.price.sales ? pr.price.sales.value : null,
+inStock: pr.available === true, internal: true, doc: null };
+}
+}
+} catch (e) {
+if (/^rate/.test(e.message)) throw e;
+}
+const doc = await fetchDoc(productUrl(code) + '?_pc=' + Date.now());
+return {...parseProduct(doc, code), doc};
+}
+async function searchCodes(kw) {
+const doc = await fetchDoc(DW + 'Search-ShowAjax?q=' + encodeURIComponent(kw) + '&_pc=' + Date.now());
+const out = [];
+const seenCode = new Set();
+doc.querySelectorAll('a[href]').forEach(a => {
+const m = (a.getAttribute('href') || '').match(/\/(\d{13})\.html/);
+if (!m || seenCode.has(m[1])) return;
+seenCode.add(m[1]);
+out.push({ code: m[1], title: (a.textContent || '').trim().replace(/\s+/g, ' ')});
+});
+return out;
+}
+
+// ---------- 検知ループ ----------
+const noStockLogAt = new Map();
+async function pollOnce(source) {
+if (!state.running || state.buying) return;
+state.checks++;
+const items = kwItems();
+for (const item of items) {
+if (!state.running || state.buying) return;
+if (state.matchMode === 'any' && state.boughtKws.has(item.kw)) continue;
+try {
+let targets = [];
+const direct = codeOf(item.kw);
+if (direct) targets = [{ code: direct, title: state.candidates.get(direct) || ''}];
+else {
+const found = await searchCodes(item.kw);
+targets = found.filter(t =>!t.title || titleMatches(t.title, item.kw)).slice(0, 5);
+if (!targets.length && found.length) targets = found.slice(0, 3);
+}
+for (const t of targets) {
+if (!state.running || state.buying) return;
+if (state.seen.has(t.code)) continue;
+const p = await checkProduct(t.code);
+if (p.title) state.candidates.set(t.code, p.title);
+const titleOk = direct? true
+: (state.matchMode === 'all'
+? items.every(x => codeOf(x.kw) || titleMatches(p.title, x.kw))
+: titleMatches(p.title, item.kw));
+if (!titleOk) continue;
+if (state.maxPrice > 0 && p.price!= null && p.price > state.maxPrice) {
+const k = 'price:' + t.code;
+if (Date.now() - (noStockLogAt.get(k) || 0) > 60000) {
+noStockLogAt.set(k, Date.now());
+log('💴 一致したが価格上限（' + state.maxPrice + '円）超えのため買いません: ' +
+p.title + '（' + p.price + '円）');
+}
+continue;
+}
+if (!p.inStock) {
+const k = 'stock:' + t.code;
+if (Date.now() - (noStockLogAt.get(k) || 0) > 60000) {
+noStockLogAt.set(k, Date.now());
+log('🔍 一致（在庫なし・監視継続）: ' + (p.title || t.code) + '［' + source + '］');
+}
+continue;
+}
+if (Date.now() < state.buyNotBefore) {
+const k = 'wait:' + t.code;
+if (Date.now() - (noStockLogAt.get(k) || 0) > 60000) {
+noStockLogAt.set(k, Date.now());
+log('⏰ 一致・在庫あり（予約時刻まで待機中）: ' + (p.title || t.code));
+}
+continue;
+}
+await buy(p, item);
+return;
+}
+} catch (e) {
+if (e.message!== 'restricted') log('⚠ チェック失敗（' + item.kw + '）: ' + e.message);
+return;
+}
+}
+if (el.status && state.running &&!state.armedTarget)
+el.status.textContent = '監視中… ' + state.checks + '回 / 候補' + state.candidates.size + '件';
+}
+async function loop() {
+if (!state.running) return;
+await pollOnce('監視');
+if (!state.running) return;
+state.timer = setTimeout(loop, state.backoffMs || state.interval);
+}
+
+// ---------- カート投入 ----------
+async function cartContains(code, title) {
+try {
+const doc = await fetchDoc(ORIGIN + '/cart/?_pc=' + Date.now());
+const text = doc.body? doc.body.textContent: '';
+return text.includes(code) || (title && text.includes(title.slice(0, 20)));
+} catch (_) { return false;}
+}
+// 1) 内部 Cart-AddProduct へPOST
+async function tryInternalAdd(p, qty) {
+const fd = new FormData();
+fd.set('pid', p.code);
+fd.set('quantity', String(qty));
+const r = await fetch(DW + 'Cart-AddProduct', { method: 'POST',
+credentials: 'same-origin', body: fd,
+headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+if (!r.ok) return false;
+return cartContains(p.code, p.title);
+}
+// 2) バックグラウンドでフォーム送信を試す
+async function tryFormAdd(p, qty) {
+const doc = p.doc || (await fetchDoc(productUrl(p.code) + '?_pc=' + Date.now()));
+const btn = addButtonOf(doc);
+const sel = qtySelectOf(doc);
+const form = (btn && btn.closest('form')) || (sel && sel.closest('form')) ||
+doc.querySelector('form[action*="Cart"], form[action*="cart"]');
+if (!form) return false;
+const action = new URL(form.getAttribute('action') || location.href, ORIGIN).href;
+const fd = new FormData();
+form.querySelectorAll('input[name], select[name]').forEach(inp => {
+if (inp.type === 'checkbox' || inp.type === 'radio') { if (inp.checked) fd.set(inp.name, inp.value);}
+else fd.set(inp.name, inp.value);
+});
+if (sel && sel.name) fd.set(sel.name, String(qty));
+if (![...fd.keys()].some(k => /pid|product/i.test(k))) fd.set('pid', p.code);
+if (![...fd.keys()].some(k => /quantity|qty/i.test(k))) fd.set('quantity', String(qty));
+const r = await fetch(action, { method: (form.method || 'POST').toUpperCase(),
+credentials: 'same-origin', body: fd, headers: { Accept: 'text/html,application/json'}});
+if (!r.ok) return false;
+return cartContains(p.code, p.title);
+}
+async function buy(p, item) {
+if (state.buying) return;
+state.buying = true; state.seen.add(p.code);
+try {
+log('🎯 検知: ' + (p.title || p.code) + ' ×' + item.qty + '個' +
+(p.price? '（' + p.price + '円）': ''));
+beep();
+let added = false;
+try { added = await tryInternalAdd(p, item.qty);} catch (e) { log('内部投入失敗: ' + e.message);}
+if (!added) {
+try { added = await tryFormAdd(p, item.qty);} catch (e) { log('フォーム投入失敗: ' + e.message);}
+}
+if (added) {
+log('✅ カート投入成功（バックグラウンド）');
+state.boughtKws.add(item.kw);
+state.buying = false;
+afterAdd(item);
+return;
+}
+// 2) 商品ページへ移動してボタンを押す方式へ
+log('商品ページへ移動して投入します…');
+const queue = kwItems()
+.filter(x => state.matchMode === 'any' && x.kw!== item.kw &&!state.boughtKws.has(x.kw))
+.map(x => ({ kw: x.kw, qty: x.qty}));
+store.set('intent', { code: p.code, qty: item.qty, kw: item.kw, title: p.title,
+queue, ts: Date.now()});
+location.assign(productUrl(p.code));
+} catch (e) {
+log('❌ 投入エラー: ' + e.message + '（監視を続けます）');
+state.seen.delete(p.code);
+state.buying = false;
+}
+}
+function afterAdd(item) {
+const remaining = state.matchMode === 'any'
+? kwItems().filter(x =>!state.boughtKws.has(x.kw)): [];
+if (remaining.length && state.running) {
+log('🧺 残り' + remaining.length + '欄（' + remaining.map(x => x.kw).join('、') +
+'）を最大10秒待ちます');
+if (!state.batchTimer) state.batchTimer = setTimeout(() => {
+state.batchTimer = null;
+if (state.boughtKws.size &&!state.buying) goCart('残りの欄が見つからなかったため');
+}, 10000);
+return;
+}
+goCart(kwItems().length > 1? '全欄そろいました': '');
+}
+function goCart(reason) {
+if (state.batchTimer) { clearTimeout(state.batchTimer); state.batchTimer = null;}
+stop();
+log('カート画面へ移動します' + (reason? '（' + reason + '）': '') + '。支払いは手動でお願いします');
+location.assign(ORIGIN + '/cart/');
+}
+// 商品ページへ移動してきた場合の投入実行
+async function runIntent() {
+const intent = store.get('intent', null);
+if (!intent || Date.now() - intent.ts > 180000) return;
+const m = location.pathname.match(/\/(\d{13})\.html/);
+if (!m || m[1]!== intent.code) return;
+store.set('intent', null);
+log('🎯 商品ページで投入します: ' + (intent.title || intent.code) + ' ×' + intent.qty + '個');
+// DOMが揃うまで少し待つ
+for (let i = 0; i < 40 &&!addButtonOf(document); i++)
+await new Promise(r => setTimeout(r, 250));
+const sel = qtySelectOf(document);
+if (sel &&!sel.disabled) {
+sel.value = String(intent.qty);
+sel.dispatchEvent(new Event('change', { bubbles: true}));
+sel.dispatchEvent(new Event('input', { bubbles: true}));
+}
+const btn = addButtonOf(document);
+if (!btn) { log('⚠ 「カートに入れる」が見つかりません。手動で押してください'); return;}
+btn.click();
+// カートに入ったか確認
+for (let i = 0; i < 12; i++) {
+await new Promise(r => setTimeout(r, 700));
+if (await cartContains(intent.code, intent.title)) {
+log('✅ カート投入成功');
+const queue = intent.queue || [];
+if (queue.length) {
+log('🧺 次の欄（' + queue[0].kw + '）を探します');
+state.boughtKws.add(intent.kw);
+start();
+setTimeout(() => { if (state.boughtKws.size &&!state.buying) goCart('残りの欄が見つからなかったため');}, 15000);
+} else goCart('');
+return;
+}
+}
+log('⚠ カート投入を確認できませんでした。画面を確認してください（カート画面へ移動します）');
+location.assign(ORIGIN + '/cart/');
+}
+
+// ---------- 予約検知 ----------
+function parseScheduleTime(str) {
+const m = String(str || '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+if (!m) return null;
+const h = +m[1], mi = +m[2], sec = +(m[3] || 0);
+if (h > 23 || mi > 59 || sec > 59) return null;
+const t = new Date(); t.setHours(h, mi, sec, 0);
+if (t.getTime() <= Date.now() + 1000) t.setDate(t.getDate() + 1);
+return t.getTime();
+}
+function fmtRemain(ms) {
+const s = Math.max(0, Math.ceil(ms / 1000));
+const h = Math.floor(s / 3600), mi = Math.floor((s % 3600) / 60), sec = s % 60;
+return (h? h + '時間': '') + mi + '分' + String(sec).padStart(2, '0') + '秒';
+}
+function disarmSchedule() {
+if (state.armTimer) clearInterval(state.armTimer);
+state.armTimer = null; state.armedTarget = 0; state.buyNotBefore = 0;
+store.set('armedTarget', 0);
+if (el.scheduleBtn) {
+el.scheduleBtn.textContent = '⏰ 予約検知（指定時刻に自動開始）';
+el.scheduleBtn.classList.remove('armed');
+}
+}
+function armSchedule(targetOverride) {
+save();
+if (!keywords().length) { log('⚠ キーワードを1つ以上入力してください'); return;}
+const target = targetOverride || parseScheduleTime(state.scheduleTime);
+if (!target) { log('⚠ 予約時刻の形式が違います（例: 10:00）'); return;}
+disarmSchedule();
+state.armedTarget = target; state.buyNotBefore = target;
+store.set('armedTarget', target);
+log('⏰ 予約検知セット: ' +
+new Date(target).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric',
+hour: '2-digit', minute: '2-digit', second: '2-digit'}) +
+' に自動開始します（あと' + fmtRemain(target - Date.now()) +
+'）。それまでは候補確認のみで購入しません。このページを開いたままにしてください');
+if (el.scheduleBtn) {
+el.scheduleBtn.textContent = '⏰ 予約検知中…（タップで解除）';
+el.scheduleBtn.classList.add('armed');
+}
+if (!state.running) start();
+// 事前確認
+void (async () => {
+await pollOnce('事前確認');
+if (!state.armedTarget) return;
+const titles = [...state.candidates.values()].filter(Boolean);
+if (state.candidates.size)
+log('✅ 事前確認OK: 候補' + state.candidates.size + '件' +
+(titles.length? '（' + titles.slice(0, 3).join(' / ') + '）': '') +
+'。予約時刻に在庫が出れば即投入します');
+else
+log('⚠ 事前確認: 候補がまだ見つかっていません。キーワードか商品コードを確認してください（探索は続けます）');
+})();
+state.armTimer = setInterval(() => {
+const remain = state.armedTarget - Date.now();
+if (remain <= 0) {
+const at = state.armedTarget;
+disarmSchedule();
+log('⏰ 予約時刻になりました（' + new Date(at).toLocaleTimeString('ja-JP') +
+'）。在庫がなければそのまま3分間継続して検知します');
+beep();
+if (!state.running) start(); else void pollOnce('予約時刻');
+state.scheduleStopTimer = setTimeout(() => {
+if (state.running &&!state.buying &&!state.boughtKws.size) {
+stop();
+log('⏰ 予約時刻から3分経過。在庫がなかったため予約検知を終了しました（続けたい場合は今すぐ検知を押してください）');
+}
+}, 180000);
+return;
+}
+if (el.status)
+el.status.textContent = '⏰ 予約検知 待機中… あと' + fmtRemain(remain) +
+' / 候補' + state.candidates.size + '件';
+}, 250);
+}
+
+// ---------- 開始 / 停止 ----------
+function start() {
+save();
+if (state.running) return;
+if (!keywords().length) { log('⚠ キーワードを1つ以上入力してください'); return;}
+state.running = true; state.checks = 0; state.seen.clear();
+state.boughtKws.clear();
+if (state.batchTimer) { clearTimeout(state.batchTimer); state.batchTimer = null;}
+if (el.dot) el.dot.classList.add('on');
+if (el.start) { el.start.textContent = '■ 監視ストップ'; el.start.classList.add('stop');}
+log('監視開始 ' + kwItems().map(x => x.kw + '×' + x.qty + '個').join(' / ') +
+'（' + (state.matchMode === 'any'? 'いずれかを含む': 'すべてを含む') +
+'）/ 間隔' + state.interval + 'ms');
+void loop();
+}
+function stop() {
+if (state.batchTimer) { clearTimeout(state.batchTimer); state.batchTimer = null;}
+if (state.scheduleStopTimer) { clearTimeout(state.scheduleStopTimer); state.scheduleStopTimer = null;}
+disarmSchedule();
+state.running = false;
+if (state.timer) clearTimeout(state.timer);
+if (el.dot) el.dot.classList.remove('on');
+if (el.start) { el.start.textContent = '▶ 今すぐ検知スタート'; el.start.classList.remove('stop');}
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', buildUI);
+else buildUI();
+})();
