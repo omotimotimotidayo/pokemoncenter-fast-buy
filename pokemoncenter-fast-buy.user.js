@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.1.2
+// @version 1.2.0
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -15,7 +15,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.1.2
+* Version: 1.2.0
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -30,7 +30,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.1.2';
+const VERSION = '1.2.0';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -481,20 +481,41 @@ state.timer = setTimeout(loop, state.backoffMs || state.interval);
 async function cartContains(code, title) {
 try {
 const doc = await fetchDoc(ORIGIN + '/cart/?_pc=' + Date.now());
-const text = doc.body? doc.body.textContent: '';
-return text.includes(code) || (title && text.includes(title.slice(0, 20)));
+const text = (doc.body? doc.body.textContent: '').replace(/\s+/g, '');
+const t = (title || '').replace(/\s+/g, '').slice(0, 20);
+return text.includes(code) || (t && text.includes(t));
 } catch (_) { return false;}
 }
+function findCsrf(doc) {
+if (!doc) return '';
+const inp = doc.querySelector('input[name="csrf_token"], input[name="csrfToken"]');
+if (inp && inp.value) return inp.value;
+const meta = doc.querySelector('meta[name="csrf-token"], meta[name="csrf_token"]');
+if (meta) return meta.getAttribute('content') || '';
+const el = doc.querySelector('[data-csrf-token], [data-csrftoken]');
+if (el) return el.getAttribute('data-csrf-token') || el.getAttribute('data-csrftoken') || '';
+return '';
+}
 // 1) 内部 Cart-AddProduct へPOST
-async function tryInternalAdd(p, qty) {
+async function tryInternalAdd(p, qty, docHint) {
+let csrf = findCsrf(docHint) || findCsrf(document);
+if (!csrf) {
+try { csrf = findCsrf(await fetchDoc(productUrl(p.code) + '?_pc=' + Date.now())); } catch (_) {}
+}
 const fd = new FormData();
 fd.set('pid', p.code);
 fd.set('quantity', String(qty));
+if (csrf) fd.set('csrf_token', csrf);
 const r = await fetch(DW + 'Cart-AddProduct', { method: 'POST',
 credentials: 'same-origin', body: fd,
 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+const text = await r.text().catch(() => '');
+log('内部投入: HTTP ' + r.status + (csrf? '（csrf有）': '（csrf無）') +
+(text? ' 応答: ' + text.replace(/\s+/g, ' ').slice(0, 120): ''));
 if (!r.ok) return false;
-return cartContains(p.code, p.title);
+const ok = await cartContains(p.code, p.title);
+log('カート確認: ' + (ok? '入っています': '見つかりません'));
+return ok;
 }
 // 2) バックグラウンドでフォーム送信を試す
 async function tryFormAdd(p, qty) {
@@ -503,7 +524,7 @@ const btn = addButtonOf(doc);
 const sel = qtySelectOf(doc);
 const form = (btn && btn.closest('form')) || (sel && sel.closest('form')) ||
 doc.querySelector('form[action*="Cart"], form[action*="cart"]');
-if (!form) return false;
+if (!form) { log('フォーム投入: フォームが見つかりません'); return false;}
 const action = new URL(form.getAttribute('action') || location.href, ORIGIN).href;
 const fd = new FormData();
 form.querySelectorAll('input[name], select[name]').forEach(inp => {
@@ -515,8 +536,11 @@ if (![...fd.keys()].some(k => /pid|product/i.test(k))) fd.set('pid', p.code);
 if (![...fd.keys()].some(k => /quantity|qty/i.test(k))) fd.set('quantity', String(qty));
 const r = await fetch(action, { method: (form.method || 'POST').toUpperCase(),
 credentials: 'same-origin', body: fd, headers: { Accept: 'text/html,application/json'}});
+log('フォーム投入: ' + new URL(action).pathname + ' HTTP ' + r.status);
 if (!r.ok) return false;
-return cartContains(p.code, p.title);
+const ok = await cartContains(p.code, p.title);
+log('カート確認: ' + (ok? '入っています': '見つかりません'));
+return ok;
 }
 async function buy(p, item) {
 if (state.buying) return;
@@ -579,6 +603,17 @@ const m = location.pathname.match(/\/(\d{13})\.html/);
 if (!m || m[1]!== intent.code) return;
 store.set('intent', null);
 log('🎯 商品ページで投入します: ' + (intent.title || intent.code) + ' ×' + intent.qty + '個');
+try {
+if (await tryInternalAdd({ code: intent.code, title: intent.title }, intent.qty, document)) {
+log('✅ カート投入成功（内部）');
+const queue0 = intent.queue || [];
+if (queue0.length) {
+state.boughtKws.add(intent.kw); start();
+setTimeout(() => { if (state.boughtKws.size &&!state.buying) goCart('残りの欄が見つからなかったため');}, 15000);
+} else goCart('');
+return;
+}
+} catch (e) { log('内部投入失敗: ' + e.message);}
 // DOMが揃うまで少し待つ
 for (let i = 0; i < 40 &&!addButtonOf(document); i++)
 await new Promise(r => setTimeout(r, 250));
@@ -590,6 +625,7 @@ sel.dispatchEvent(new Event('input', { bubbles: true}));
 }
 const btn = addButtonOf(document);
 if (!btn) { log('⚠ 「カートに入れる」が見つかりません。手動で押してください'); return;}
+log('「カートに入れる」を押します');
 btn.click();
 // カートに入ったか確認
 for (let i = 0; i < 12; i++) {
