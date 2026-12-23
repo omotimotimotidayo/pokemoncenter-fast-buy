@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name ポケモンセンターオンライン 最速検知＆自動カート投入
 // @namespace https://www.pokemoncenter-online.com/
-// @version 1.3.10
+// @version 1.3.11
 // @description 開閉式・ドラッグ移動式横長パネル（キーワード／商品コード欄2つ〜・各欄数量1〜10）。商品ページ・検索結果を取得して在庫を検知し、カート投入してカート画面へ移行します。支払いは手動です（自動支払いはしません）。仮想待合室の回避はしません。
 // @author Muse
 // @updateURL https://raw.githubusercontent.com/omotimotimotidayo/pokemoncenter-fast-buy/main/pokemoncenter-fast-buy.meta.js
@@ -17,7 +17,7 @@
 
 /* ============================================================
 * ポケモンセンターオンライン 最速検知＆自動カート投入
-* Version: 1.3.10
+* Version: 1.3.11
 * Author: Muse (signed build)
 *
 * 仕組み（Salesforce Commerce Cloud製サイト向け）:
@@ -32,7 +32,7 @@
 
 (function () {
 'use strict';
-const VERSION = '1.3.10';
+const VERSION = '1.3.11';
 const ORIGIN = location.origin;
 const clampQty = (n) => Math.min(10, Math.max(1, parseInt(n, 10) || 1));
 const DW = ORIGIN + '/on/demandware.store/Sites-POL-Site/ja_JP/';
@@ -504,6 +504,16 @@ const meta = doc.querySelector('meta[name="csrf-token"], meta[name="csrf_token"]
 if (meta) return meta.getAttribute('content') || '';
 const el = doc.querySelector('[data-csrf-token], [data-csrftoken]');
 if (el) return el.getAttribute('data-csrf-token') || el.getAttribute('data-csrftoken') || '';
+const any = Array.from(doc.querySelectorAll('input[name]'))
+.find(i => /csrf/i.test(i.name) && i.value);
+if (any) return any.value;
+try {
+const html = doc.documentElement ? doc.documentElement.innerHTML : '';
+const m = html.match(/csrf[_-]?token["'\s:=]+["']([A-Za-z0-9._~+\/-]{8,})["']/i) ||
+html.match(/name=["']csrf_token["'][^>]*value=["']([^"']+)["']/i) ||
+html.match(/value=["']([^"']+)["'][^>]*name=["']csrf_token["']/i);
+if (m) return m[1];
+} catch (_) {}
 return '';
 }
 // 1) 内部 Cart-AddProduct へPOST
@@ -713,6 +723,7 @@ return true;
 let checkoutRunning = false;
 async function runCheckoutSelect() {
 if (checkoutRunning) return;
+if (!/\/order\//.test(location.pathname)) return; // 決済画面でのみ
 const intent = store.get('checkoutIntent', null);
 if (!intent || Date.now() - intent.ts > 300000) return;
 checkoutRunning = true;
